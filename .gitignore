@@ -1,0 +1,8 @@
+# Keep local records and generated Unreal files outside the public source.
+/MEMORY.md
+/dist/
+/engine/FSD/Binaries/
+/engine/FSD/Content/
+/engine/FSD/DerivedDataCache/
+/engine/FSD/Intermediate/
+/engine/FSD/Saved/
