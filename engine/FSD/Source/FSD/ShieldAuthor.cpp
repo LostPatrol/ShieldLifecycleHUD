@@ -6,8 +6,7 @@
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
-#include "Brushes/SlateNoResource.h"
-#include "Components/ProgressBar.h"
+#include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/Texture2D.h"
@@ -30,6 +29,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "KismetCompiler.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "WidgetBlueprint.h"
@@ -47,6 +47,7 @@ constexpr TCHAR CavePath[] = TEXT("/Game/ShieldLifecycleHUD/InitCave");
 constexpr TCHAR WidgetPath[] = TEXT("/Game/ShieldLifecycleHUD/WBP_ShieldLifecycle");
 // Resolve the stock glyph and slot from the installed game when the Pak loads.
 constexpr TCHAR IconPath[] = TEXT("/Game/UI/MainOnscreenHUD/CooldownDisplay/Icon_CD_ShieldGen");
+constexpr TCHAR CooldownPath[] = TEXT("/Game/UI/MainOnscreenHUD/CooldownDisplay/HUD_CooldownWidget");
 constexpr TCHAR ManagerPath[] = TEXT("/Game/UI/MainOnscreenHUD/CooldownDisplay/HUD_CoolDownManager");
 constexpr TCHAR HudPath[] = TEXT("/Game/UI/MainOnscreenHUD/HUD_Main");
 constexpr TCHAR BubblePath[] = TEXT("/Game/WeaponsNTools/ShieldGenerator/BP_ShieldRegenerator");
@@ -60,13 +61,15 @@ constexpr const TCHAR* DurationUpgradePaths[] = {
 // Stock duration and the increase from each of the two equipable duration upgrades.
 constexpr TCHAR BaseDuration[] = TEXT("6.0");
 constexpr TCHAR DurationPerUpgrade[] = TEXT("3.0");
-// Match the stock cooldown row's reference geometry and sampler responsiveness.
-constexpr float IconSize = 95.0f;
+// The original dynamic cooldown entry has a 75-unit square layout.
+constexpr float IconSize = 75.0f;
+// The shield state and visible fill update in game time.
 constexpr TCHAR SampleInterval[] = TEXT("0.05");
-// Full and dark portions stay legible over varied cave backgrounds.
-constexpr TCHAR ReadyTint[] = TEXT("(R=0.58,G=0.78,B=1.0,A=1.0)");
-constexpr TCHAR ActiveTint[] = TEXT("(R=0.31,G=1.0,B=0.14,A=1.0)");
-const FLinearColor SpentTint(0.08f, 0.14f, 0.23f, 0.86f);
+// Animate a 2.8-second pulse above the stock fill tint, which has 0.75 opacity.
+constexpr TCHAR ReadyRadiansPerSecond[] = TEXT("2.24399475");
+constexpr TCHAR ReadyGainHalfRange[] = TEXT("0.16666666");
+// Keep the deployed fill green with the native fill opacity.
+constexpr TCHAR ActiveTint[] = TEXT("(R=0.31,G=1.0,B=0.14,A=0.75)");
 
 // Blueprint fixtures preserve only the class and member names used at runtime.
 struct StockClasses
@@ -75,6 +78,7 @@ struct StockClasses
     UClass* Manager;
     UClass* Bubble;
     UClass* Mover;
+    UClass* Cooldown;
 };
 
 #include "ShieldGraph.inl"
@@ -129,34 +133,37 @@ StockClasses MakeStockClasses()
     Compile(Bubble, true);
     auto* Mover = Make(MoverPath, AActor::StaticClass());
     Compile(Mover, true);
-    return {Hud->GeneratedClass, Manager->GeneratedClass, Bubble->GeneratedClass, Mover->GeneratedClass};
+    auto* Cooldown = Make(CooldownPath, UUserWidget::StaticClass());
+    Member(Cooldown, TEXT("ProgressMaterial"), K2::PC_Object, UMaterialInstanceDynamic::StaticClass());
+    FEdGraphPinType ColorType;
+    ColorType.PinCategory = K2::PC_Struct;
+    ColorType.PinSubCategoryObject = TBaseStructure<FLinearColor>::Get();
+    check(FBlueprintEditorUtils::AddMemberVariable(Cooldown, TEXT("FillTint"), ColorType));
+    Compile(Cooldown, true);
+    return {Hud->GeneratedClass, Manager->GeneratedClass, Bubble->GeneratedClass, Mover->GeneratedClass, Cooldown->GeneratedClass};
 }
 
-// Fill the stock icon from the bottom, with a visible silhouette at zero percent.
-UClass* MakeWidget()
+// Keep the original glyph supplied by the game at runtime.
+UTexture2D* MakeGlyphReference()
 {
     auto* Glyph = NewObject<UTexture2D>(CreatePackage(IconPath),
         FName(*FPackageName::GetLongPackageAssetName(IconPath)), RF_Public | RF_Standalone);
     const uint8 Pixel[] = {255, 255, 255, 255};
     Glyph->Source.Init(1, 1, 1, 1, TSF_BGRA8, Pixel);
     Save(Glyph);
+    return Glyph;
+}
 
+// Wrap the stock widget so the cooldown manager keeps its own recharge entries separate.
+UClass* MakeWidget()
+{
     auto* Blueprint = CastChecked<UWidgetBlueprint>(Make(WidgetPath, UUserWidget::StaticClass()));
-    auto* Fill = Blueprint->WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("ShieldFill"));
-    Fill->bIsVariable = true;
-    Fill->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Fill->BarFillType = EProgressBarFillType::BottomToTop;
-    Fill->BorderPadding = FVector2D::ZeroVector;
-    Fill->SetFillColorAndOpacity(FLinearColor::White);
-    FSlateBrush Brush;
-    Brush.SetResourceObject(Glyph);
-    Brush.ImageSize = FVector2D(IconSize, IconSize);
-    Brush.DrawAs = ESlateBrushDrawType::Image;
-    Fill->WidgetStyle.SetFillImage(Brush);
-    Fill->WidgetStyle.SetMarqueeImage(FSlateNoResource(Brush.ImageSize));
-    Brush.TintColor = FSlateColor(SpentTint);
-    Fill->WidgetStyle.SetBackgroundImage(Brush);
-    Blueprint->WidgetTree->RootWidget = Fill;
+    auto* Slot = Blueprint->WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("ShieldSlot"));
+    Slot->bIsVariable = true;
+    Slot->SetWidthOverride(IconSize);
+    Slot->SetHeightOverride(IconSize);
+    Slot->SetVisibility(ESlateVisibility::HitTestInvisible);
+    Blueprint->WidgetTree->RootWidget = Slot;
     Compile(Blueprint, true);
     return Blueprint->GeneratedClass;
 }
@@ -188,7 +195,7 @@ int32 UShieldAuthorCommandlet::Main(const FString& Params)
     if (FParse::Value(*Params, TEXT("RegistryInput="), In) && FParse::Value(*Params, TEXT("RegistryOutput="), Out))
         return WriteRegistry(In, Out) ? 0 : 1;
     const auto Stock = MakeStockClasses();
-    MakeController(Stock, MakeWidget());
+    MakeController(Stock, MakeWidget(), MakeGlyphReference());
     UE_LOG(LogTemp, Display, TEXT("SHIELD_LIFECYCLE_GENERATED"));
     return 0;
 }

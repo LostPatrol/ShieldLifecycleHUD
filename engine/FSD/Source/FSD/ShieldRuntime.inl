@@ -125,29 +125,41 @@ void MakeHide(UBlueprint* Blueprint)
     Pin(Hide, TEXT("InVisibility"))->DefaultValue = TEXT("Collapsed");
 }
 
-// Attach one local icon and update its fill and tone.
-void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass)
+// Attach a stock icon and drive the progress and foreground of its original material.
+void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass, UClass* CooldownClass, UTexture2D* Glyph)
 {
     auto* Entry = Function(Blueprint, TEXT("ShowShieldIcon"));
     auto* Graph = Entry->GetGraph();
     auto* Fraction = Input(Entry, TEXT("Fraction"), K2::PC_Float);
     auto* Active = Input(Entry, TEXT("Active"), K2::PC_Boolean);
+    auto* Ready = Input(Entry, TEXT("Ready"), K2::PC_Boolean);
     auto* Lookup = Call(Graph, Blueprint->GeneratedClass, TEXT("FindCooldownColumn"), Then(Entry));
     auto* Column = Pin(Lookup, TEXT("Value"));
     auto* HasColumn = Branch(Graph, Then(Lookup), Valid(Graph, Column));
     auto* Widget = Read(Graph, nullptr, TEXT("ShieldIcon"));
     auto* HasWidget = Branch(Graph, Then(HasColumn), Valid(Graph, Widget));
-    auto* Create = Call(Graph, UWidgetBlueprintLibrary::StaticClass(), TEXT("Create"), Pin(HasWidget, TEXT("else")));
-    auto* Class = Pin(Create, TEXT("WidgetType"));
-    Class->DefaultObject = WidgetClass;
-    Create->PinDefaultValueChanged(Class);
-    Wire(Out(Call(Graph, Gameplay::StaticClass(), TEXT("GetPlayerController"))), Create, TEXT("OwningPlayer"));
+    const auto CreateWidget = [&](UEdGraphPin* Exec, UClass* Class) {
+        auto* Create = Call(Graph, UWidgetBlueprintLibrary::StaticClass(), TEXT("Create"), Exec);
+        auto* ClassPin = Pin(Create, TEXT("WidgetType"));
+        ClassPin->DefaultObject = Class;
+        Create->PinDefaultValueChanged(ClassPin);
+        Wire(Out(Call(Graph, Gameplay::StaticClass(), TEXT("GetPlayerController"))), Create, TEXT("OwningPlayer"));
+        return Create;
+    };
+    auto* Create = CreateWidget(Pin(HasWidget, TEXT("else")), WidgetClass);
     auto* Created = CastTo(Graph, Out(Create), WidgetClass);
     auto* CreatedOK = Branch(Graph, Then(Create), Valid(Graph, Created));
-    auto* StoreWidget = Store(Graph, Then(CreatedOK), TEXT("ShieldIcon"), Created);
+    auto* CreateCooldown = CreateWidget(Then(CreatedOK), CooldownClass);
+    auto* CreatedCooldown = CastTo(Graph, Out(CreateCooldown), CooldownClass);
+    auto* CooldownOK = Branch(Graph, Then(CreateCooldown), Valid(Graph, CreatedCooldown));
+    auto* StoreWidget = Store(Graph, Then(CooldownOK), TEXT("ShieldIcon"), Created);
+    auto* StoreCooldown = Store(Graph, StoreWidget, TEXT("StockIcon"), CreatedCooldown);
+    auto* Slot = Read(Graph, WidgetClass, TEXT("ShieldSlot"), Widget);
+    auto* SetContent = Call(Graph, UContentWidget::StaticClass(), TEXT("SetContent"), StoreCooldown, Slot);
+    Wire(CreatedCooldown, SetContent, TEXT("Content"));
     auto* Parent = Out(Call(Graph, UWidget::StaticClass(), TEXT("GetParent"), nullptr, Widget));
     auto* Attached = Branch(Graph, Then(HasWidget), Math(Graph, TEXT("EqualEqual_ObjectObject"), Parent, Column));
-    auto* Add = Call(Graph, UVerticalBox::StaticClass(), TEXT("AddChildToVerticalBox"), StoreWidget, Column);
+    auto* Add = Call(Graph, UVerticalBox::StaticClass(), TEXT("AddChildToVerticalBox"), Then(SetContent), Column);
     Wire(Pin(Attached, TEXT("else")), Add, TEXT("execute"));
     Wire(Widget, Add, TEXT("Content"));
     // The stock manager reverses the vertical layout and flips its individual widgets back.
@@ -158,16 +170,38 @@ void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass)
     auto* Show = Call(Graph, UWidget::StaticClass(), TEXT("SetVisibility"), Then(Pad), Widget);
     Wire(Then(Attached), Show, TEXT("execute"));
     Pin(Show, TEXT("InVisibility"))->DefaultValue = TEXT("HitTestInvisible");
-    auto* Fill = Read(Graph, WidgetClass, TEXT("ShieldFill"), Widget);
-    auto* SetPercent = Call(Graph, UProgressBar::StaticClass(), TEXT("SetPercent"), Then(Show), Fill);
-    Wire(Fraction, SetPercent, TEXT("InPercent"));
+
+    auto* Cooldown = Read(Graph, nullptr, TEXT("StockIcon"));
+    auto* ShowCooldown = Call(Graph, UWidget::StaticClass(), TEXT("SetVisibility"), Then(Show), Cooldown);
+    Pin(ShowCooldown, TEXT("InVisibility"))->DefaultValue = TEXT("HitTestInvisible");
+    auto* Material = Read(Graph, CooldownClass, TEXT("ProgressMaterial"), Cooldown);
+    auto* HasMaterial = Branch(Graph, Then(ShowCooldown), Valid(Graph, Material));
+    auto* SetImage = Call(Graph, UMaterialInstanceDynamic::StaticClass(), TEXT("SetTextureParameterValue"), Then(HasMaterial), Material);
+    Pin(SetImage, TEXT("ParameterName"))->DefaultValue = TEXT("Image");
+    Pin(SetImage, TEXT("Value"))->DefaultObject = Glyph;
+    auto* SetProgress = Call(Graph, UMaterialInstanceDynamic::StaticClass(), TEXT("SetScalarParameterValue"), Then(SetImage), Material);
+    Pin(SetProgress, TEXT("ParameterName"))->DefaultValue = TEXT("Progress");
+    Wire(Fraction, SetProgress, TEXT("Value"));
+
+    // The ready trough uses the native full-charge tint exactly.
+    auto* StockFill = Read(Graph, CooldownClass, TEXT("FillTint"), Cooldown);
+    auto* Phase = Math(Graph, TEXT("Multiply_FloatFloat"), WorldTime(Graph), nullptr, ReadyRadiansPerSecond);
+    auto* Wave = Math(Graph, TEXT("Add_FloatFloat"), Math(Graph, TEXT("Sin"), Phase), nullptr, TEXT("1.0"));
+    auto* Offset = Math(Graph, TEXT("Multiply_FloatFloat"), Wave, nullptr, ReadyGainHalfRange);
+    auto* Gain = Math(Graph, TEXT("Add_FloatFloat"), Offset, nullptr, TEXT("1.0"));
+    auto* Pulse = Math(Graph, TEXT("Multiply_LinearColorFloat"), StockFill, Gain);
+    auto* RestingTint = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("SelectColor"));
+    Wire(Pulse, RestingTint, TEXT("A"));
+    Wire(StockFill, RestingTint, TEXT("B"));
+    Wire(Ready, RestingTint, TEXT("bPickA"));
 
     auto* Tint = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("SelectColor"));
     Pin(Tint, TEXT("A"))->DefaultValue = ActiveTint;
-    Pin(Tint, TEXT("B"))->DefaultValue = ReadyTint;
+    Wire(Out(RestingTint), Tint, TEXT("B"));
     Wire(Active, Tint, TEXT("bPickA"));
-    auto* SetTint = Call(Graph, UProgressBar::StaticClass(), TEXT("SetFillColorAndOpacity"), Then(SetPercent), Fill);
-    Wire(Out(Tint), SetTint, TEXT("InColor"));
+    auto* SetTint = Call(Graph, UMaterialInstanceDynamic::StaticClass(), TEXT("SetVectorParameterValue"), Then(SetProgress), Material);
+    Pin(SetTint, TEXT("ParameterName"))->DefaultValue = TEXT("FillTint");
+    Wire(Out(Tint), SetTint, TEXT("Value"));
 }
 
 // Read progress and choose the stable ready, active, returning, or native charging presentation.
@@ -216,6 +250,7 @@ void MakeSample(UBlueprint* Blueprint, const StockClasses& Stock)
     auto* Ready = Branch(Graph, Then(HasCapacity), Math(Graph, TEXT("BooleanAND"), Available(Charge), Available(Carry)));
     auto* ReadyIcon = Call(Graph, Blueprint->GeneratedClass, TEXT("ShowShieldIcon"), Then(Ready));
     Pin(ReadyIcon, TEXT("Fraction"))->DefaultValue = TEXT("1.0");
+    Pin(ReadyIcon, TEXT("Ready"))->DefaultValue = TEXT("true");
     auto* Mover = Call(Graph, Blueprint->GeneratedClass, TEXT("FindReturningShield"), Pin(Ready, TEXT("else")));
     // Keep zero through the short gap between the bubble ending and the mover appearing.
     auto* InFlight = Branch(Graph, Then(Mover), Math(Graph, TEXT("BooleanOR"), Available(Charge),
@@ -251,10 +286,11 @@ void MakeLifecycle(UBlueprint* Blueprint)
 }
 
 // Assemble the loader Blueprint with no replicated state.
-void MakeController(const StockClasses& Stock, UClass* WidgetClass)
+void MakeController(const StockClasses& Stock, UClass* WidgetClass, UTexture2D* Glyph)
 {
     auto* Blueprint = Make(CavePath, AActor::StaticClass());
     Member(Blueprint, TEXT("ShieldIcon"), K2::PC_Object, WidgetClass);
+    Member(Blueprint, TEXT("StockIcon"), K2::PC_Object, Stock.Cooldown);
     Member(Blueprint, TEXT("TimedBubble"), K2::PC_Object, AShieldGeneratorActor::StaticClass());
     Member(Blueprint, TEXT("ShieldDeadline"), K2::PC_Float);
     Member(Blueprint, TEXT("ShieldDuration"), K2::PC_Float);
@@ -267,7 +303,7 @@ void MakeController(const StockClasses& Stock, UClass* WidgetClass)
     MakePanelLookup(Blueprint, Stock);
     MakeHide(Blueprint);
     Compile(Blueprint);
-    MakeShow(Blueprint, WidgetClass);
+    MakeShow(Blueprint, WidgetClass, Stock.Cooldown, Glyph);
     Compile(Blueprint);
     MakeSample(Blueprint, Stock);
     MakeLifecycle(Blueprint);

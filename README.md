@@ -1,9 +1,8 @@
 <!-- Describe the shield HUD and its installation and authoring requirements. -->
 # Shield Lifecycle HUD
 
-Shows your Gunner's Shield Generator in the stock cooldown column during a mission. A full icon means it is ready. The bright green fill drains while your shield is active, then the icon stays empty as the generator flies back. The original cooldown display takes over when recharging begins.
+Shows your Gunner's Shield Generator in the stock cooldown column during a mission. The ready icon pulses from the original full-charge color. The bright green fill drains while your shield is active, then the icon shows the original empty appearance as the generator flies back. The original cooldown display takes over when recharging begins.
 
-![The shield icon at full charge, partway through deployment, during return, and while recharging](media/shield-lifecycle-preview.png)
 
 ## Install
 
