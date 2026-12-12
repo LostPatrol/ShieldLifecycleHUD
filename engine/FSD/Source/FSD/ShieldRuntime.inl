@@ -133,6 +133,7 @@ void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass, UClass* CooldownClass,
     auto* Fraction = Input(Entry, TEXT("Fraction"), K2::PC_Float);
     auto* Active = Input(Entry, TEXT("Active"), K2::PC_Boolean);
     auto* Ready = Input(Entry, TEXT("Ready"), K2::PC_Boolean);
+    auto* Depleted = Input(Entry, TEXT("Depleted"), K2::PC_Boolean);
     auto* Lookup = Call(Graph, Blueprint->GeneratedClass, TEXT("FindCooldownColumn"), Then(Entry));
     auto* Column = Pin(Lookup, TEXT("Value"));
     auto* HasColumn = Branch(Graph, Then(Lookup), Valid(Graph, Column));
@@ -190,9 +191,13 @@ void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass, UClass* CooldownClass,
     auto* Offset = Math(Graph, TEXT("Multiply_FloatFloat"), Wave, nullptr, ReadyGainHalfRange);
     auto* Gain = Math(Graph, TEXT("Add_FloatFloat"), Offset, nullptr, TEXT("1.0"));
     auto* Pulse = Math(Graph, TEXT("Multiply_LinearColorFloat"), StockFill, Gain);
+    auto* IdleTint = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("SelectColor"));
+    Pin(IdleTint, TEXT("A"))->DefaultValue = DepletedTint;
+    Wire(StockFill, IdleTint, TEXT("B"));
+    Wire(Depleted, IdleTint, TEXT("bPickA"));
     auto* RestingTint = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("SelectColor"));
     Wire(Pulse, RestingTint, TEXT("A"));
-    Wire(StockFill, RestingTint, TEXT("B"));
+    Wire(Out(IdleTint), RestingTint, TEXT("B"));
     Wire(Ready, RestingTint, TEXT("bPickA"));
 
     auto* Tint = Call(Graph, UKismetMathLibrary::StaticClass(), TEXT("SelectColor"));
@@ -202,9 +207,22 @@ void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass, UClass* CooldownClass,
     auto* SetTint = Call(Graph, UMaterialInstanceDynamic::StaticClass(), TEXT("SetVectorParameterValue"), Then(SetProgress), Material);
     Pin(SetTint, TEXT("ParameterName"))->DefaultValue = TEXT("FillTint");
     Wire(Out(Tint), SetTint, TEXT("Value"));
+
+    // Only change playback on transitions. Restarting every sample would freeze the pulse.
+    auto* Warning = Read(Graph, WidgetClass, WarningName, Widget);
+    auto* Playing = Call(Graph, UUserWidget::StaticClass(), TEXT("IsAnimationPlaying"), nullptr, Widget);
+    Wire(Warning, Playing, TEXT("InAnimation"));
+    auto* Changed = Branch(Graph, Then(SetTint), Math(Graph, TEXT("NotEqual_BoolBool"), Depleted, Out(Playing)));
+    auto* Start = Branch(Graph, Then(Changed), Depleted);
+    auto* Play = Call(Graph, UUserWidget::StaticClass(), TEXT("PlayAnimation"), Then(Start), Widget);
+    Wire(Warning, Play, TEXT("InAnimation"));
+    Pin(Play, TEXT("NumLoopsToPlay"))->DefaultValue = TEXT("0");
+    Pin(Play, TEXT("bRestoreState"))->DefaultValue = TEXT("true");
+    auto* Stop = Call(Graph, UUserWidget::StaticClass(), TEXT("StopAnimation"), Pin(Start, TEXT("else")), Widget);
+    Wire(Warning, Stop, TEXT("InAnimation"));
 }
 
-// Read progress and choose the stable ready, active, returning, or native charging presentation.
+// Keep active, returning and native charging ahead of the depleted state.
 void MakeSample(UBlueprint* Blueprint, const StockClasses& Stock)
 {
     auto* Entry = Function(Blueprint, TEXT("SampleShield"));
@@ -257,8 +275,12 @@ void MakeSample(UBlueprint* Blueprint, const StockClasses& Stock)
         Math(Graph, TEXT("BooleanOR"), Valid(Graph, Bubble), Valid(Graph, Pin(Mover, TEXT("Value"))))));
     auto* EmptyIcon = Call(Graph, Blueprint->GeneratedClass, TEXT("ShowShieldIcon"), Then(InFlight));
     Pin(EmptyIcon, TEXT("Fraction"))->DefaultValue = TEXT("0.0");
+    // Full progress applies the red foreground to the entire stock glyph.
+    auto* DepletedIcon = Call(Graph, Blueprint->GeneratedClass, TEXT("ShowShieldIcon"), Pin(InFlight, TEXT("else")));
+    Pin(DepletedIcon, TEXT("Fraction"))->DefaultValue = TEXT("1.0");
+    Pin(DepletedIcon, TEXT("Depleted"))->DefaultValue = TEXT("true");
     auto* Hide = Call(Graph, Blueprint->GeneratedClass, TEXT("HideShieldIcon"), Pin(HasItem, TEXT("else")));
-    for (auto* Path : {Then(Charging), Pin(HasCapacity, TEXT("else")), Pin(InFlight, TEXT("else"))})
+    for (auto* Path : {Then(Charging), Pin(HasCapacity, TEXT("else"))})
         Wire(Path, Hide, TEXT("execute"));
 }
 

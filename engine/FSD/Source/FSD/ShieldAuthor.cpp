@@ -1,6 +1,11 @@
 // Author and cook a local HUD actor and its shield progress widget.
 #include "ShieldAuthor.h"
 
+#include "Animation/WidgetAnimation.h"
+#include "Channels/MovieSceneChannelProxy.h"
+#include "Channels/MovieSceneFloatChannel.h"
+#include "MovieScene.h"
+#include "Tracks/MovieSceneColorTrack.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/AssetRegistryState.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
@@ -65,9 +70,14 @@ constexpr TCHAR DurationPerUpgrade[] = TEXT("3.0");
 constexpr float IconSize = 75.0f;
 // The shield state and visible fill update in game time.
 constexpr TCHAR SampleInterval[] = TEXT("0.05");
-// Animate a 2.8-second pulse above the stock fill tint, which has 0.75 opacity.
+// Keep the ready sine cycle at 2.8 seconds.
 constexpr TCHAR ReadyRadiansPerSecond[] = TEXT("2.24399475");
+// Raise the original ready opacity from 0.75 to 1.0 at the peak.
 constexpr TCHAR ReadyGainHalfRange[] = TEXT("0.16666666");
+// Use a custom dark red, independent of the mission map palette.
+constexpr TCHAR DepletedTint[] = TEXT("(R=0.55,G=0.018,B=0.012,A=0.96)");
+// Name of the looping warning on the local widget.
+constexpr TCHAR WarningName[] = TEXT("DepletedPulse");
 // Keep the deployed fill green with the native fill opacity.
 constexpr TCHAR ActiveTint[] = TEXT("(R=0.31,G=1.0,B=0.14,A=0.75)");
 
@@ -154,6 +164,37 @@ UTexture2D* MakeGlyphReference()
     return Glyph;
 }
 
+// Modulate the wrapper's RGB at display rate without touching the stock layout or opacity.
+void MakeWarningAnimation(UWidgetBlueprint* Blueprint)
+{
+    auto* Animation = NewObject<UWidgetAnimation>(Blueprint, WarningName);
+    Blueprint->Animations.Add(Animation);
+    auto* Scene = NewObject<UMovieScene>(Animation, WarningName);
+    Animation->MovieScene = Scene;
+    // Mission map BlinkWarning uses 60,000 ticks per second.
+    Scene->SetTickResolutionDirectly(FFrameRate(60000, 1));
+    constexpr int32 End = 18000;     // Finish the map warning's fade after 300 ms.
+    Scene->SetPlaybackRange(0, End + 1);
+    auto& Binding = Animation->AnimationBindings.AddDefaulted_GetRef();
+    Binding.bIsRootWidget = true;
+    Binding.WidgetName = Blueprint->GetFName();
+    Binding.AnimationGuid = Scene->AddPossessable(Blueprint->GetName(), UUserWidget::StaticClass());
+    auto* Track = Scene->AddTrack<UMovieSceneColorTrack>(Binding.AnimationGuid);
+    Track->SetPropertyNameAndPath(TEXT("ColorAndOpacity"), TEXT("ColorAndOpacity"));
+    auto* Section = Track->CreateNewSection();
+    Section->SetRange(TRange<FFrameNumber>::All());
+    Section->EvalOptions.EnableAndSetCompletionMode(EMovieSceneCompletionMode::RestoreState);
+    Track->AddSection(*Section);
+    auto Channels = Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+    // Reduce linear brightness equally on R, G and B to preserve hue. Leave alpha unkeyed.
+    constexpr float LowGain = 0.33f;
+    for (int32 Component : {0, 1, 2})
+    {
+        Channels[Component]->AddCubicKey(0, 1.0f, RCTM_User);
+        Channels[Component]->AddCubicKey(End, LowGain, RCTM_User);
+    }
+}
+
 // Wrap the stock widget so the cooldown manager keeps its own recharge entries separate.
 UClass* MakeWidget()
 {
@@ -164,6 +205,7 @@ UClass* MakeWidget()
     Slot->SetHeightOverride(IconSize);
     Slot->SetVisibility(ESlateVisibility::HitTestInvisible);
     Blueprint->WidgetTree->RootWidget = Slot;
+    MakeWarningAnimation(Blueprint);
     Compile(Blueprint, true);
     return Blueprint->GeneratedClass;
 }

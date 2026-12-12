@@ -5,6 +5,8 @@
 
 Shows your Gunner's Shield Generator in the stock cooldown column during a mission. The ready icon pulses from the original full-charge color. The bright green fill drains while your shield is active, then the icon shows the original empty appearance as the generator flies back. The original cooldown display takes over when recharging begins.
 
+When your last shield returns, the icon pulses dark red until you resupply. Only the color changes. The icon stays at its original size and opacity throughout the pulse.
+
 ## Shield cycle
 
 ![Animated shield cycle showing the green fill draining and the native charge filling back up](media/shield-lifecycle-cover.png)
