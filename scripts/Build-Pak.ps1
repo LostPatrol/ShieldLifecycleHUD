@@ -47,7 +47,7 @@ Invoke-Stage $editor 'registry' ($common + @('-run=ShieldAuthor',"-RegistryInput
 
 # Package only the new Blueprints and their registry. Cooked stock-name fixtures stay here.
 $files = [ordered]@{ 'AssetRegistry.bin' = $registry }
-foreach ($name in 'InitCave','WBP_ShieldLifecycle') {
+foreach ($name in 'InitCave','WBP_ShieldLifecycle','WBP_CenteredPlacement') {
     foreach ($extension in 'uasset','uexp') {
         $relative = "Content/ShieldLifecycleHUD/$name.$extension"
         $files[$relative] = Join-Path $cooked "FSD/$relative"

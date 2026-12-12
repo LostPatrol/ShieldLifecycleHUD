@@ -11,13 +11,16 @@
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/SaveGame.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_CallArrayFunction.h"
+#include "K2Node_ClassDynamicCast.h"
 #include "K2Node_DynamicCast.h"
 #include "K2Node_Event.h"
 #include "K2Node_FunctionEntry.h"
@@ -50,6 +53,8 @@ using System = UKismetSystemLibrary;
 // These are the only packages released in the mod.
 constexpr TCHAR CavePath[] = TEXT("/Game/ShieldLifecycleHUD/InitCave");
 constexpr TCHAR WidgetPath[] = TEXT("/Game/ShieldLifecycleHUD/WBP_ShieldLifecycle");
+// The optional placement bridge is loaded only when the other mod is active.
+constexpr TCHAR PlacementPath[] = TEXT("/Game/ShieldLifecycleHUD/WBP_CenteredPlacement");
 // Resolve the stock glyph and slot from the installed game when the Pak loads.
 constexpr TCHAR IconPath[] = TEXT("/Game/UI/MainOnscreenHUD/CooldownDisplay/Icon_CD_ShieldGen");
 constexpr TCHAR CooldownPath[] = TEXT("/Game/UI/MainOnscreenHUD/CooldownDisplay/HUD_CooldownWidget");
@@ -74,8 +79,8 @@ constexpr TCHAR SampleInterval[] = TEXT("0.05");
 constexpr TCHAR ReadyRadiansPerSecond[] = TEXT("2.24399475");
 // Raise the original ready opacity from 0.75 to 1.0 at the peak.
 constexpr TCHAR ReadyGainHalfRange[] = TEXT("0.16666666");
-// Use a custom dark red, independent of the mission map palette.
-constexpr TCHAR DepletedTint[] = TEXT("(R=0.55,G=0.018,B=0.012,A=0.96)");
+// Keep the depleted warning a muted brick red.
+constexpr TCHAR DepletedTint[] = TEXT("(R=0.29,G=0.046,B=0.037,A=0.96)");
 // Name of the looping warning on the local widget.
 constexpr TCHAR WarningName[] = TEXT("DepletedPulse");
 // Keep the deployed fill green with the native fill opacity.
@@ -173,7 +178,7 @@ void MakeWarningAnimation(UWidgetBlueprint* Blueprint)
     Animation->MovieScene = Scene;
     // Mission map BlinkWarning uses 60,000 ticks per second.
     Scene->SetTickResolutionDirectly(FFrameRate(60000, 1));
-    constexpr int32 End = 18000;     // Finish the map warning's fade after 300 ms.
+    constexpr int32 End = 72000;     // One full pulse lasts 1.2 seconds.
     Scene->SetPlaybackRange(0, End + 1);
     auto& Binding = Animation->AnimationBindings.AddDefaulted_GetRef();
     Binding.bIsRootWidget = true;
@@ -187,11 +192,13 @@ void MakeWarningAnimation(UWidgetBlueprint* Blueprint)
     Track->AddSection(*Section);
     auto Channels = Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
     // Reduce linear brightness equally on R, G and B to preserve hue. Leave alpha unkeyed.
-    constexpr float LowGain = 0.33f;
+    constexpr float LowGain = 0.60f;
     for (int32 Component : {0, 1, 2})
     {
         Channels[Component]->AddCubicKey(0, 1.0f, RCTM_User);
-        Channels[Component]->AddCubicKey(End, LowGain, RCTM_User);
+        // Match the endpoints to avoid a flash at the loop boundary.
+        Channels[Component]->AddCubicKey(End / 2, LowGain, RCTM_User);
+        Channels[Component]->AddCubicKey(End, 1.0f, RCTM_User);
     }
 }
 
@@ -218,7 +225,7 @@ bool WriteRegistry(const FString& InputPath, const FString& OutputPath)
     TUniquePtr<FArchive> Input(IFileManager::Get().CreateFileReader(*InputPath));
     FAssetRegistryState State;
     if (!Input || !State.Load(*Input)) return false;
-    const TSet<FName> Packages{FName(CavePath), FName(WidgetPath)};
+    const TSet<FName> Packages{FName(CavePath), FName(WidgetPath), FName(PlacementPath)};
     FAssetRegistrySerializationOptions Options;
     Options.bSerializeAssetRegistry = true;
     Options.bSerializePackageData = true;
@@ -237,6 +244,7 @@ int32 UShieldAuthorCommandlet::Main(const FString& Params)
     if (FParse::Value(*Params, TEXT("RegistryInput="), In) && FParse::Value(*Params, TEXT("RegistryOutput="), Out))
         return WriteRegistry(In, Out) ? 0 : 1;
     const auto Stock = MakeStockClasses();
+    MakePlacementBridge(Stock);
     MakeController(Stock, MakeWidget(), MakeGlyphReference());
     UE_LOG(LogTemp, Display, TEXT("SHIELD_LIFECYCLE_GENERATED"));
     return 0;

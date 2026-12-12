@@ -94,10 +94,10 @@ void MakeOwnedActorLookup(UBlueprint* Blueprint, const TCHAR* Name, UClass* Clas
     Wire(Next, More, TEXT("execute"));
 }
 
-// Get the live mission HUD's cooldown column after the local HUD has constructed.
-void MakePanelLookup(UBlueprint* Blueprint, const StockClasses& Stock)
+// Resolve the live manager or its icon column after the local HUD has constructed.
+void MakePanelLookup(UBlueprint* Blueprint, const StockClasses& Stock, bool ManagerOnly = false)
 {
-    auto* Entry = Function(Blueprint, TEXT("FindCooldownColumn"));
+    auto* Entry = Function(Blueprint, ManagerOnly ? TEXT("FindCooldownManager") : TEXT("FindCooldownColumn"));
     auto* Graph = Entry->GetGraph();
     auto* Controller = Out(Call(Graph, Gameplay::StaticClass(), TEXT("GetPlayerController")));
     auto* HasController = Branch(Graph, Then(Entry), Valid(Graph, Controller));
@@ -108,11 +108,14 @@ void MakePanelLookup(UBlueprint* Blueprint, const StockClasses& Stock)
     auto* HasMain = Branch(Graph, Then(HasHud), Valid(Graph, Main));
     auto* Manager = Read(Graph, Stock.MainHud, TEXT("CoolDownManager"), Main);
     auto* HasManager = Branch(Graph, Then(HasMain), Valid(Graph, Manager));
-    Return(Graph, Then(HasManager), K2::PC_Object, UVerticalBox::StaticClass(),
-        Read(Graph, Stock.Manager, TEXT("IconBox"), Manager));
+    auto* ResultClass = ManagerOnly ? Stock.Manager : UVerticalBox::StaticClass();
+    Return(Graph, Then(HasManager), K2::PC_Object, ResultClass,
+        ManagerOnly ? Manager : Read(Graph, Stock.Manager, TEXT("IconBox"), Manager));
     for (auto* Missing : {HasController, HasHud, HasMain, HasManager})
-        Return(Graph, Pin(Missing, TEXT("else")), K2::PC_Object, UVerticalBox::StaticClass());
+        Return(Graph, Pin(Missing, TEXT("else")), K2::PC_Object, ResultClass);
 }
+
+#include "ShieldPlacement.inl"
 
 // Collapse the custom icon whenever the stock recharge takes over.
 void MakeHide(UBlueprint* Blueprint)
@@ -168,7 +171,8 @@ void MakeShow(UBlueprint* Blueprint, UClass* WidgetClass, UClass* CooldownClass,
     Pin(Flip, TEXT("Scale"))->DefaultValue = TEXT("(X=1.0,Y=-1.0)");
     auto* Pad = Call(Graph, UVerticalBoxSlot::StaticClass(), TEXT("SetPadding"), Then(Flip), Out(Add));
     Pin(Pad, TEXT("InPadding"))->DefaultValue = TEXT("(Top=5.0,Bottom=5.0)");
-    auto* Show = Call(Graph, UWidget::StaticClass(), TEXT("SetVisibility"), Then(Pad), Widget);
+    auto* Place = Call(Graph, Blueprint->GeneratedClass, TEXT("TryCenteredPlacement"), Then(Pad));
+    auto* Show = Call(Graph, UWidget::StaticClass(), TEXT("SetVisibility"), Then(Place), Widget);
     Wire(Then(Attached), Show, TEXT("execute"));
     Pin(Show, TEXT("InVisibility"))->DefaultValue = TEXT("HitTestInvisible");
 
@@ -323,6 +327,7 @@ void MakeController(const StockClasses& Stock, UClass* WidgetClass, UTexture2D* 
     MakeOwnedActorLookup(Blueprint, TEXT("FindOwnedShield"), Stock.Bubble);
     MakeOwnedActorLookup(Blueprint, TEXT("FindReturningShield"), Stock.Mover);
     MakePanelLookup(Blueprint, Stock);
+    MakePlacementRequest(Blueprint);
     MakeHide(Blueprint);
     Compile(Blueprint);
     MakeShow(Blueprint, WidgetClass, Stock.Cooldown, Glyph);
